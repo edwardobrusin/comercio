@@ -8,7 +8,13 @@ import datetime
 from pathlib import Path
 
 def get_census_data(year, flow, api_key, cty_code):
+    """
+    Descarga los 12 meses de comercio exterior desde la API del Census Bureau.
+    Retorna una tupla: (DataFrame con los datos o None, lista de meses que fallaron).
+    """
     all_months = []
+    meses_fallidos = []
+    meses_consecutivos_204 = 0
     
     # Definir variables según el flujo para evitar errores 400
     if flow == 'imports':
@@ -20,11 +26,13 @@ def get_census_data(year, flow, api_key, cty_code):
         desc_var = "E_COMMODITY_LDESC"
         value_var = "ALL_VAL_MO"
 
-    # tqdm encapsula el rango para mostrar el avance mes a mes en la terminal
     for m in tqdm(range(1, 13), desc=f"Consultando {flow.upper()} {year}", leave=False, ncols=90, bar_format='{l_bar}{bar}| {n_fmt}/{total_fmt}'):
         month = f"{m:02d}"
         
-        # URL construida con variables correctas
+        # Si ya van 2 meses futuros consecutivos sin contenido en el año actual, detener
+        if meses_consecutivos_204 >= 2 and int(year) == datetime.datetime.now().year:
+            break
+            
         url = (f"https://api.census.gov/data/timeseries/intltrade/{flow}/statehs?"
                f"COMM_LVL=HS6&YEAR={year}&MONTH={month}&"
                f"get=STATE,CTY_CODE,{commodity_var},{desc_var},{value_var}&"
@@ -32,10 +40,12 @@ def get_census_data(year, flow, api_key, cty_code):
         
         intentos = 0
         exito = False
-        while intentos < 3 and not exito:
+        esperas = [3, 7, 15]
+        
+        while intentos < 4 and not exito:
             try:
-                # Agregamos timeout para evitar que se quede colgado indefinidamente
-                response = requests.get(url, timeout=15)
+                # Timeout generoso: 10s para conectar y 60s para recibir el stream de datos (que puede pesar > 15MB)
+                response = requests.get(url, timeout=(10, 60))
                 
                 if response.status_code == 200:
                     data = response.json()
@@ -43,30 +53,35 @@ def get_census_data(year, flow, api_key, cty_code):
                         df = pd.DataFrame(data[1:], columns=data[0])
                         df['month'] = month
                         all_months.append(df)
-                        exito = True
-                    else:
-                        # Respuesta vacía o formato inesperado
-                        exito = True
+                    exito = True
+                    meses_consecutivos_204 = 0
                 elif response.status_code == 204:
-                    exito = True # Es normal para meses futuros
+                    exito = True # Es normal para meses futuros sin publicar
+                    meses_consecutivos_204 += 1
                 elif response.status_code in [429, 500, 502, 503, 504]:
-                    # Errores temporales de servidor o rate limit: reintentar con backoff
+                    # Error temporal del servidor o saturación de peticiones: reintentar con backoff
                     intentos += 1
-                    time.sleep(2 * intentos)
-                    if intentos == 3:
-                        print(f"Error persistente {response.status_code} en {flow} {year}-{month}: {response.text}")
+                    if intentos < 4:
+                        time.sleep(esperas[intentos - 1])
+                    else:
+                        print(f"\n⚠️ Error persistente {response.status_code} en {flow} {year}-{month} tras 4 intentos.")
+                        meses_fallidos.append(int(month))
                 else:
-                    print(f"Error {response.status_code} en {flow} {year}-{month}: {response.text}")
-                    exito = True # Salir del bucle si es un error 4xx no recuperable
+                    # Error de cliente (400, 404, etc.): no reintentar
+                    print(f"\nError {response.status_code} en {flow} {year}-{month}: {response.text[:200]}")
+                    exito = True
             except requests.exceptions.RequestException as e:
                 intentos += 1
-                time.sleep(2 * intentos) # Esperar antes de reintentar
-                if intentos == 3:
-                    print(f"\nFallo de conexión tras 3 intentos en {flow} {year}-{month}: {e}")
+                if intentos < 4:
+                    time.sleep(esperas[intentos - 1])
+                else:
+                    print(f"\n⚠️ Fallo de conexión tras 4 intentos en {flow} {year}-{month}: {e}")
+                    meses_fallidos.append(int(month))
         
-        time.sleep(0.5)
+        time.sleep(0.3)
 
-    return pd.concat(all_months, ignore_index=True) if all_months else None
+    df_total = pd.concat(all_months, ignore_index=True) if all_months else None
+    return df_total, meses_fallidos
 
 def procesar_y_limpiar_datos(df, flujo, anio):
     """Aplica la limpieza estructural y de tipos en memoria (Códigos 1 y 2 unidos)."""
@@ -188,28 +203,45 @@ if __name__ == "__main__":
         carpeta_destino.mkdir(parents=True, exist_ok=True)
         
         for f in ["imports", "exports"]:
-            # Evaluamos los años necesarios de forma independiente para CADA carpeta y CADA flujo
             anios_objetivo = obtener_anios_a_procesar(RUTA_SALIDA, carpeta, f)
             print(f"🔄 Años a procesar para {carpeta.upper()} - {f.upper()}: {anios_objetivo}")
             
             for y in anios_objetivo:
                 y_str = str(y)
                 print(f"📥 Extrayendo {f.upper()} para {carpeta.upper()} ({y_str})...")
+                filename = carpeta_destino / f"census_{f}_{y_str}.parquet"
                 
-                # 1. Extracción
-                df_year = get_census_data(y_str, f, API_KEY, cty_code)
+                # 1. Extracción con control de meses fallidos
+                df_year, meses_fallidos = get_census_data(y_str, f, API_KEY, cty_code)
                 
                 if df_year is not None and not df_year.empty:
                     # 2. Transformación en memoria
                     df_limpio = procesar_y_limpiar_datos(df_year, f, y)
                     
-                    # 3. Carga optimizada y atómica (previene archivos corruptos si se interrumpe)
-                    filename = carpeta_destino / f"census_{f}_{y_str}.parquet"
+                    # 3. Blindaje contra pérdida de datos: si hubo meses fallidos pero existía un archivo previo,
+                    # se preservan los meses existentes en lugar de sobreescribir destructivamente con huecos.
+                    if meses_fallidos and filename.exists():
+                        try:
+                            df_prev = pd.read_parquet(filename)
+                            # Extraer del archivo previo únicamente los meses que no pudieron ser descargados
+                            df_recuperado = df_prev[df_prev['month'].isin(meses_fallidos)]
+                            if not df_recuperado.empty:
+                                df_limpio = pd.concat([df_limpio, df_recuperado], ignore_index=True)
+                                print(f"🛡️ Se preservaron los meses previos {meses_fallidos} para no perder datos históricos.")
+                        except Exception as err:
+                            print(f"⚠️ No se pudo combinar con el archivo previo: {err}")
+                    
+                    # 4. Carga atómica (previene archivos a medio escribir si el proceso se detiene)
                     temp_filename = carpeta_destino / f".temp_census_{f}_{y_str}.parquet"
                     df_limpio.to_parquet(temp_filename, index=False, engine='pyarrow', compression='snappy')
                     os.replace(temp_filename, filename)
-                    print(f"✅ Archivo estructurado y listo: {filename}")
+                    
+                    meses_finales = sorted(df_limpio['month'].unique().tolist())
+                    print(f"✅ Archivo estructurado y listo: {filename} (Meses: {meses_finales})")
                 else:
-                    print(f"⚠️ No se encontraron datos para {carpeta} {f} {y_str}. Omitido.")
+                    if meses_fallidos and filename.exists():
+                        print(f"🛡️ No se sobreescribió {filename} porque falló la conexión en los meses {meses_fallidos}. Se conservan los datos existentes.")
+                    else:
+                        print(f"⚠️ No se encontraron datos para {carpeta} {f} {y_str}. Omitido.")
                     
     print("🚀 Proceso ETL finalizado.")
