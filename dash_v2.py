@@ -7,6 +7,8 @@ import gc
 import duckdb
 import plotly.express as px
 
+conn = duckdb.connect()
+
 # ==========================================
 # 1. CONFIGURACIÓN DE LA PÁGINA
 # ==========================================
@@ -220,10 +222,11 @@ else:
     caps_cond = f"Chapter IN ({caps_sql})"
 
 # Extraemos la metadata temporal general
-max_year = duckdb.query(f"SELECT MAX(year) FROM '{RUTA_TOT}'").fetchone()[0]
-todos_los_anios_query = duckdb.query(f"SELECT DISTINCT year FROM '{RUTA_TOT}' ORDER BY year DESC").fetchall()
-lista_anios = [a[0] for a in todos_los_anios_query]
-meses_max_year_query = duckdb.query(f"SELECT DISTINCT month FROM '{RUTA_TOT}' WHERE year = {max_year}").fetchall()
+_row_my = conn.execute(f"SELECT MAX(year) FROM '{RUTA_TOT}'").fetchone()
+max_year = int(_row_my[0]) if _row_my and _row_my[0] is not None else 2026
+todos_los_anios_query = conn.query(f"SELECT DISTINCT year FROM '{RUTA_TOT}' ORDER BY year DESC").fetchall()
+lista_anios = [int(a[0]) for a in todos_los_anios_query]
+meses_max_year_query = conn.query(f"SELECT DISTINCT month FROM '{RUTA_TOT}' WHERE year = {max_year}").fetchall()
 meses_list = sorted([m[0] for m in meses_max_year_query])
 
 if selected_state_code == 'US':
@@ -249,7 +252,7 @@ if selected_state_code == 'US':
     with col_f2:
         periodo_sel = st.selectbox("Tipo de Periodo", ["YTD", "Anual", "Mensual", "Acumulado"], key="nac_per")
         
-    meses_query = duckdb.query(f"SELECT DISTINCT month FROM '{RUTA_TOT}' WHERE year = {anio_sel} ORDER BY month").fetchall()
+    meses_query = conn.query(f"SELECT DISTINCT month FROM '{RUTA_TOT}' WHERE year = {anio_sel} ORDER BY month").fetchall()
     lista_meses_act = sorted([m[0] for m in meses_query])
     meses_cond = "1=1"
     
@@ -257,7 +260,8 @@ if selected_state_code == 'US':
         # Los selectores dinámicos se anidan aquí para no romper el layout
         if periodo_sel == "YTD":
             if lista_meses_act:
-                mes_max_global = duckdb.query(f"SELECT MAX(month) FROM '{RUTA_TOT}' WHERE year = {max_year}").fetchone()[0]
+                _row_mg = conn.execute(f"SELECT MAX(month) FROM '{RUTA_TOT}' WHERE year = {max_year}").fetchone()
+                mes_max_global = _row_mg[0] if _row_mg and _row_mg[0] is not None else 12
                 m_sql = ", ".join([f"'{str(m).zfill(2)}'" for m in lista_meses_act if int(m) <= int(mes_max_global)])
                 meses_cond = f"month IN ({m_sql})" if m_sql else "1=0"
         elif periodo_sel == "Mensual":
@@ -274,7 +278,7 @@ if selected_state_code == 'US':
 
     with col_f3:
         q_subs = f"SELECT DISTINCT CAST(COMMODITY AS VARCHAR) AS COMMODITY, \"DESC\" FROM '{RUTA_TOT}' WHERE {caps_cond} AND {flow_cond} AND year = {anio_sel} AND {meses_cond}"
-        df_subs = duckdb.query(q_subs).to_df()
+        df_subs = conn.query(q_subs).to_df()
         
         dict_subs = {"Total de la sección": "TOTAL"}
         if not df_subs.empty:
@@ -293,17 +297,17 @@ if selected_state_code == 'US':
     # ------------------------------------------
     # MAPA INTERACTIVO Y TOP 3
     # ------------------------------------------
-    anio_previo = anio_sel - 1
+    anio_previo = (int(anio_sel) - 1) if anio_sel is not None else (max_year - 1)
     
     q_map_tot_curr = f"SELECT STATE, SUM(VALOR) as Total_Trade FROM '{RUTA_TOT}' WHERE {caps_cond} AND {flow_cond} AND year = {anio_sel} AND {meses_cond} AND {subp_cond} GROUP BY STATE"
     q_map_tot_prev = f"SELECT STATE, SUM(VALOR) as Total_Trade_Prev FROM '{RUTA_TOT}' WHERE {caps_cond} AND {flow_cond} AND year = {anio_previo} AND {meses_cond} AND {subp_cond} GROUP BY STATE"
     q_map_mex_curr = f"SELECT STATE, SUM(VALOR) as Mex_Trade FROM '{RUTA_MEX}' WHERE {caps_cond} AND {flow_cond} AND year = {anio_sel} AND {meses_cond} AND {subp_cond} GROUP BY STATE"
     
-    df_map_curr = duckdb.query(q_map_tot_curr).to_df()
+    df_map_curr = conn.query(q_map_tot_curr).to_df()
     
     if not df_map_curr.empty:
-        df_map_prev = duckdb.query(q_map_tot_prev).to_df()
-        df_map_mex = duckdb.query(q_map_mex_curr).to_df()
+        df_map_prev = conn.query(q_map_tot_prev).to_df()
+        df_map_mex = conn.query(q_map_mex_curr).to_df()
         
         df_map = df_map_curr.merge(df_map_prev, on='STATE', how='left').fillna(0)
         df_map = df_map.merge(df_map_mex, on='STATE', how='left').fillna(0)
@@ -485,8 +489,8 @@ if selected_state_code == 'US':
                 q_top_imp_tot = f"SELECT CAST(COMMODITY AS VARCHAR) AS COMMODITY, \"DESC\", SUM(VALOR) as Tot_Imp FROM '{RUTA_TOT}' WHERE STATE='{clicked_state}' AND flow='imports' AND {caps_cond} AND year={anio_sel} AND {meses_cond} AND {subp_cond} GROUP BY COMMODITY, \"DESC\" ORDER BY Tot_Imp DESC LIMIT 3"
                 q_top_imp_mex = f"SELECT CAST(COMMODITY AS VARCHAR) AS COMMODITY, SUM(VALOR) as Mex_Imp FROM '{RUTA_MEX}' WHERE STATE='{clicked_state}' AND flow='imports' AND {caps_cond} AND year={anio_sel} AND {meses_cond} AND {subp_cond} GROUP BY COMMODITY"
                 
-                df_ti_tot = duckdb.query(q_top_imp_tot).to_df()
-                df_ti_mex = duckdb.query(q_top_imp_mex).to_df()
+                df_ti_tot = conn.query(q_top_imp_tot).to_df()
+                df_ti_mex = conn.query(q_top_imp_mex).to_df()
                 
                 if not df_ti_tot.empty:
                     df_ti = df_ti_tot.merge(df_ti_mex, on='COMMODITY', how='left').fillna(0)
@@ -500,8 +504,8 @@ if selected_state_code == 'US':
                 q_top_exp_tot = f"SELECT CAST(COMMODITY AS VARCHAR) AS COMMODITY, \"DESC\", SUM(VALOR) as Tot_Exp FROM '{RUTA_TOT}' WHERE STATE='{clicked_state}' AND flow='exports' AND {caps_cond} AND year={anio_sel} AND {meses_cond} AND {subp_cond} GROUP BY COMMODITY, \"DESC\" ORDER BY Tot_Exp DESC LIMIT 3"
                 q_top_exp_mex = f"SELECT CAST(COMMODITY AS VARCHAR) AS COMMODITY, SUM(VALOR) as Mex_Exp FROM '{RUTA_MEX}' WHERE STATE='{clicked_state}' AND flow='exports' AND {caps_cond} AND year={anio_sel} AND {meses_cond} AND {subp_cond} GROUP BY COMMODITY"
                 
-                df_te_tot = duckdb.query(q_top_exp_tot).to_df()
-                df_te_mex = duckdb.query(q_top_exp_mex).to_df()
+                df_te_tot = conn.query(q_top_exp_tot).to_df()
+                df_te_mex = conn.query(q_top_exp_mex).to_df()
                 
                 if not df_te_tot.empty:
                     df_te = df_te_tot.merge(df_te_mex, on='COMMODITY', how='left').fillna(0)
@@ -531,8 +535,8 @@ else:
           AND month IN ({meses_sql})
     """
     
-    df_mex_ytd = duckdb.query(query_base % RUTA_MEX).to_df()
-    df_tot_ytd = duckdb.query(query_base % RUTA_TOT).to_df()
+    df_mex_ytd = conn.query(query_base % RUTA_MEX).to_df()
+    df_tot_ytd = conn.query(query_base % RUTA_TOT).to_df()
     
     MONTH_MAP = {"01":"Ene", "02":"Feb", "03":"Mar", "04":"Abr", "05":"May", "06":"Jun", 
                  "07":"Jul", "08":"Ago", "09":"Sep", "10":"Oct", "11":"Nov", "12":"Dic"}
@@ -550,8 +554,10 @@ else:
         query_tot = f"SELECT SUM(VALOR) FROM '{RUTA_TOT}' WHERE STATE = '{selected_state_code}' AND {caps_cond} AND flow = '{flow_type}' AND year = {max_year - 1}"
         query_mex = f"SELECT SUM(VALOR) FROM '{RUTA_MEX}' WHERE STATE = '{selected_state_code}' AND {caps_cond} AND flow = '{flow_type}' AND year = {max_year - 1}"
         
-        tot_prev_year = duckdb.query(query_tot).fetchone()[0] or 0
-        mex_prev_year = duckdb.query(query_mex).fetchone()[0] or 0
+        _r_tot = conn.execute(query_tot).fetchone()
+        tot_prev_year = (_r_tot[0] if _r_tot and _r_tot[0] is not None else 0) or 0
+        _r_mex = conn.execute(query_mex).fetchone()
+        mex_prev_year = (_r_mex[0] if _r_mex and _r_mex[0] is not None else 0) or 0
     
         pct_mex = (mex_prev_year / tot_prev_year * 100) if tot_prev_year > 0 else 0
     

@@ -4,3 +4,4 @@ numpy
 duckdb
 pyarrow
 plotly
+tqdm

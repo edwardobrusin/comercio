@@ -1,4 +1,5 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import pandas as pd
 import numpy as np
 import os
@@ -6,6 +7,8 @@ import textwrap
 import gc
 import duckdb
 import plotly.express as px
+
+conn = duckdb.connect()
 
 def _alternar_top_exclusivo(key):
     """Hace que 'Top 5' y 'Top 10 Subpartidas' sean mutuamente excluyentes:
@@ -98,7 +101,7 @@ st.markdown("""
 
 # Respaldo JS: oculta "Select All" y además cierra el hueco que deja la fila
 # reservada por la virtualización del dropdown (cubre ambas gráficas, en un solo lugar).
-st.components.v1.html("""
+components.html("""
 <script>
 (function() {
     function ocultarSelectAll() {
@@ -357,10 +360,11 @@ else:
     caps_cond = f"Chapter IN ({caps_sql})"
 
 # Extraemos la metadata temporal general
-max_year = int(duckdb.query(f"SELECT MAX(year) FROM '{RUTA_TOT}'").fetchone()[0])
-todos_los_anios_query = duckdb.query(f"SELECT DISTINCT year FROM '{RUTA_TOT}' ORDER BY year DESC").fetchall()
+_row_my = conn.execute(f"SELECT MAX(year) FROM '{RUTA_TOT}'").fetchone()
+max_year = int(_row_my[0]) if _row_my and _row_my[0] is not None else 2026
+todos_los_anios_query = conn.query(f"SELECT DISTINCT year FROM '{RUTA_TOT}' ORDER BY year DESC").fetchall()
 lista_anios = [int(a[0]) for a in todos_los_anios_query]
-meses_max_year_query = duckdb.query(f"SELECT DISTINCT month FROM '{RUTA_TOT}' WHERE year = {max_year}").fetchall()
+meses_max_year_query = conn.query(f"SELECT DISTINCT month FROM '{RUTA_TOT}' WHERE year = {max_year}").fetchall()
 meses_list = sorted([m[0] for m in meses_max_year_query])
 
 if selected_state_code == 'US':
@@ -390,7 +394,7 @@ if selected_state_code == 'US':
     with col_f2:
         periodo_sel = st.selectbox("Tipo de Periodo", ["YTD", "Anual", "Mensual", "Acumulado"], key="nac_per")
         
-    meses_query = duckdb.query(f"SELECT DISTINCT month FROM '{RUTA_TOT}' WHERE year = {anio_sel} ORDER BY month").fetchall()
+    meses_query = conn.query(f"SELECT DISTINCT month FROM '{RUTA_TOT}' WHERE year = {anio_sel} ORDER BY month").fetchall()
     lista_meses_act = sorted([m[0] for m in meses_query])
     meses_cond = "1=1"
     
@@ -398,7 +402,8 @@ if selected_state_code == 'US':
         # Los selectores dinámicos se anidan aquí para no romper el layout
         if periodo_sel == "YTD":
             if lista_meses_act:
-                mes_max_global = duckdb.query(f"SELECT MAX(month) FROM '{RUTA_TOT}' WHERE year = {max_year}").fetchone()[0]
+                _row_mg = conn.execute(f"SELECT MAX(month) FROM '{RUTA_TOT}' WHERE year = {max_year}").fetchone()
+                mes_max_global = _row_mg[0] if _row_mg and _row_mg[0] is not None else 12
                 m_sql = ", ".join([str(m) for m in lista_meses_act if m <= mes_max_global])
                 meses_cond = f"month IN ({m_sql})" if m_sql else "1=0"
         elif periodo_sel == "Mensual":
@@ -415,7 +420,7 @@ if selected_state_code == 'US':
 
     with col_f3:
         q_subs = f"SELECT DISTINCT COMMODITY, COM_DESC FROM '{RUTA_TOT}' WHERE {caps_cond} AND {flow_cond} AND year = {anio_sel} AND {meses_cond} ORDER BY COMMODITY"
-        df_subs = duckdb.query(q_subs).to_df()
+        df_subs = conn.query(q_subs).to_df()
         
         dict_subs = {"Total de la sección": "TOTAL"}
         if not df_subs.empty:
@@ -438,11 +443,11 @@ if selected_state_code == 'US':
     q_map_main_prev = f"SELECT STATE, SUM(VALOR) as Main_Trade_Prev FROM '{ruta_map_main}' WHERE {caps_cond} AND {flow_cond} AND year = {anio_previo} AND {meses_cond} AND {subp_cond} GROUP BY STATE"
     q_map_ref_curr = f"SELECT STATE, SUM(VALOR) as Ref_Trade FROM '{ruta_map_ref}' WHERE {caps_cond} AND {flow_cond} AND year = {anio_sel} AND {meses_cond} AND {subp_cond} GROUP BY STATE"
     
-    df_map_curr = duckdb.query(q_map_main_curr).to_df()
+    df_map_curr = conn.query(q_map_main_curr).to_df()
     
     if not df_map_curr.empty:
-        df_map_prev = duckdb.query(q_map_main_prev).to_df()
-        df_map_ref = duckdb.query(q_map_ref_curr).to_df()
+        df_map_prev = conn.query(q_map_main_prev).to_df()
+        df_map_ref = conn.query(q_map_ref_curr).to_df()
         
         df_map = df_map_curr.merge(df_map_prev, on='STATE', how='left').fillna(0)
         df_map = df_map.merge(df_map_ref, on='STATE', how='left').fillna(0)
@@ -622,7 +627,7 @@ if selected_state_code == 'US':
         # Estandarizamos el objeto de selección de Streamlit a un diccionario nativo
         raw_selection = {}
         if map_event and hasattr(map_event, "selection"):
-            raw_selection = map_event.selection
+            raw_selection = getattr(map_event, "selection", {})
             if not isinstance(raw_selection, dict) and hasattr(raw_selection, "items"):
                 raw_selection = dict(raw_selection)
         
@@ -738,12 +743,12 @@ if selected_state_code == 'US':
             
             with col_imp:
                 st.markdown("<h4 style='color: #2596be;'>Importaciones (El Estado Importa)</h4>", unsafe_allow_html=True)
-                df_ti = duckdb.query(get_query_top3('imports')).to_df()
+                df_ti = conn.query(get_query_top3('imports')).to_df()
                 st.markdown(generar_tabla_html(df_ti, "#2596be"), unsafe_allow_html=True)
 
             with col_exp:
                 st.markdown("<h4 style='color: #008889;'>Exportaciones (El Estado Exporta)</h4>", unsafe_allow_html=True)
-                df_te = duckdb.query(get_query_top3('exports')).to_df()
+                df_te = conn.query(get_query_top3('exports')).to_df()
                 st.markdown(generar_tabla_html(df_te, "#008889"), unsafe_allow_html=True)
                 
         # ==========================================
@@ -769,6 +774,7 @@ if selected_state_code == 'US':
         meses_cond_hist_n = "1=1"
         todos_los_meses_n = list(range(1, 13))
         
+        col_nhm1, col_nhm2 = None, None
         if per_hist_n in ["Mes Específico", "Acumulado"]:
             col_nhm1, col_nhm2 = st.columns(2)
             
@@ -777,23 +783,25 @@ if selected_state_code == 'US':
             m_sql_n = ", ".join([str(m) for m in todos_los_meses_n if m <= mes_max_global_n])
             meses_cond_hist_n = f"month IN ({m_sql_n})" if m_sql_n else "1=0"
         elif per_hist_n == "Mes Específico":
-            with col_nhm1:
-                mes_sel_hn = st.selectbox("Mes", todos_los_meses_n, key="nac_h_mes")
-                meses_cond_hist_n = f"month = {mes_sel_hn}"
+            if col_nhm1 is not None:
+                with col_nhm1:
+                    mes_sel_hn = st.selectbox("Mes", todos_los_meses_n, key="nac_h_mes")
+                    meses_cond_hist_n = f"month = {mes_sel_hn}"
         elif per_hist_n == "Mensual (Línea de Tiempo)":
             meses_cond_hist_n = "1=1"
         elif per_hist_n == "Acumulado":
-            with col_nhm1:
-                mes_ini_hn = st.selectbox("Mes Inicio", todos_los_meses_n, key="nac_h_mini")
-            with col_nhm2:
-                mes_fin_hn = st.selectbox("Mes Fin", todos_los_meses_n, index=11, key="nac_h_mfin")
-            if mes_ini_hn and mes_fin_hn:
-                meses_cond_hist_n = f"month BETWEEN {mes_ini_hn} AND {mes_fin_hn}"
+            if col_nhm1 is not None and col_nhm2 is not None:
+                with col_nhm1:
+                    mes_ini_hn = st.selectbox("Mes Inicio", todos_los_meses_n, key="nac_h_mini")
+                with col_nhm2:
+                    mes_fin_hn = st.selectbox("Mes Fin", todos_los_meses_n, index=11, key="nac_h_mfin")
+                if mes_ini_hn and mes_fin_hn:
+                    meses_cond_hist_n = f"month BETWEEN {mes_ini_hn} AND {mes_fin_hn}"
 
         st.markdown("<div style='margin-bottom: 10px;'></div>", unsafe_allow_html=True)
         
         q_subs_hist_n = f"SELECT DISTINCT COMMODITY, COM_DESC FROM '{ruta_hist_n}' WHERE STATE='-' AND {caps_cond} AND {flow_cond_hist_n} AND year BETWEEN {anio_ini_n} AND {anio_fin_n} ORDER BY COMMODITY"
-        df_subs_hist_n = duckdb.query(q_subs_hist_n).to_df()
+        df_subs_hist_n = conn.query(q_subs_hist_n).to_df()
         
         dict_subs_hist_n = {}
         if not df_subs_hist_n.empty:
@@ -811,7 +819,7 @@ if selected_state_code == 'US':
         codigos_top_previos_n = set()
         if n_lim_previo_n > 0:
             q_top_previo_n = f"SELECT COMMODITY FROM '{ruta_hist_n}' WHERE STATE='-' AND {caps_cond} AND {flow_cond_hist_n} AND year={anio_fin_n} AND {meses_cond_hist_n} GROUP BY COMMODITY ORDER BY SUM(VALOR) DESC LIMIT {n_lim_previo_n}"
-            df_top_previo_n = duckdb.query(q_top_previo_n).to_df()
+            df_top_previo_n = conn.query(q_top_previo_n).to_df()
             if not df_top_previo_n.empty:
                 codigos_top_previos_n.update(df_top_previo_n['COMMODITY'].tolist())
 
@@ -922,7 +930,7 @@ if selected_state_code == 'US':
                     {join_comm_ts_n}
                 ORDER BY m.{order_cols_n.replace(', ', ', m.')}
             """
-            return duckdb.query(q_line_n).to_df()
+            return conn.query(q_line_n).to_df()
 
         is_total_n = "Total de la Sección" in subp_sel_n
         codigos_finales_n = set(codigos_top_previos_n)
@@ -1039,8 +1047,8 @@ else:
           AND month IN ({meses_sql})
     """
     
-    df_mex_ytd = duckdb.query(query_base % RUTA_MEX).to_df()
-    df_tot_ytd = duckdb.query(query_base % RUTA_TOT).to_df()
+    df_mex_ytd = conn.query(query_base % RUTA_MEX).to_df()
+    df_tot_ytd = conn.query(query_base % RUTA_TOT).to_df()
     
     MONTH_MAP = {"01":"Ene", "02":"Feb", "03":"Mar", "04":"Abr", "05":"May", "06":"Jun", 
                  "07":"Jul", "08":"Ago", "09":"Sep", "10":"Oct", "11":"Nov", "12":"Dic"}
@@ -1058,8 +1066,10 @@ else:
         query_tot = f"SELECT SUM(CAST(VALOR AS DOUBLE)) FROM '{RUTA_TOT}' WHERE STATE = '{selected_state_code}' AND {caps_cond} AND flow = '{flow_type}' AND year = {max_year - 1}"
         query_mex = f"SELECT SUM(CAST(VALOR AS DOUBLE)) FROM '{RUTA_MEX}' WHERE STATE = '{selected_state_code}' AND {caps_cond} AND flow = '{flow_type}' AND year = {max_year - 1}"
         
-        tot_prev_year = duckdb.query(query_tot).fetchone()[0] or 0
-        mex_prev_year = duckdb.query(query_mex).fetchone()[0] or 0
+        _r_tot = conn.execute(query_tot).fetchone()
+        tot_prev_year = (_r_tot[0] if _r_tot and _r_tot[0] is not None else 0) or 0
+        _r_mex = conn.execute(query_mex).fetchone()
+        mex_prev_year = (_r_mex[0] if _r_mex and _r_mex[0] is not None else 0) or 0
     
         pct_mex = (mex_prev_year / tot_prev_year * 100) if tot_prev_year > 0 else 0
     
@@ -1357,6 +1367,7 @@ else:
     todos_los_meses = list(range(1, 13))
     
     # Contenedores para selectores dinámicos de meses
+    col_hm1, col_hm2 = None, None
     if per_hist in ["Mes Específico", "Acumulado"]:
         col_hm1, col_hm2 = st.columns(2)
         
@@ -1365,24 +1376,26 @@ else:
         m_sql = ", ".join([str(m) for m in todos_los_meses if m <= mes_max_global])
         meses_cond_hist = f"month IN ({m_sql})" if m_sql else "1=0"
     elif per_hist == "Mes Específico":
-        with col_hm1:
-            mes_sel_h = st.selectbox("Mes", todos_los_meses, key="est_mes")
-            meses_cond_hist = f"month = {mes_sel_h}"
+        if col_hm1 is not None:
+            with col_hm1:
+                mes_sel_h = st.selectbox("Mes", todos_los_meses, key="est_mes")
+                meses_cond_hist = f"month = {mes_sel_h}"
     elif per_hist == "Mensual":
         meses_cond_hist = "1=1" # Trae todos los meses cronológicamente
     elif per_hist == "Acumulado":
-        with col_hm1:
-            mes_ini_h = st.selectbox("Mes Inicio", todos_los_meses, key="est_mini")
-        with col_hm2:
-            mes_fin_h = st.selectbox("Mes Fin", todos_los_meses, index=11, key="est_mfin")
-        if mes_ini_h and mes_fin_h:
-            meses_cond_hist = f"month BETWEEN {mes_ini_h} AND {mes_fin_h}"
+        if col_hm1 is not None and col_hm2 is not None:
+            with col_hm1:
+                mes_ini_h = st.selectbox("Mes Inicio", todos_los_meses, key="est_mini")
+            with col_hm2:
+                mes_fin_h = st.selectbox("Mes Fin", todos_los_meses, index=11, key="est_mfin")
+            if mes_ini_h and mes_fin_h:
+                meses_cond_hist = f"month BETWEEN {mes_ini_h} AND {mes_fin_h}"
             
     st.markdown("<div style='margin-bottom: 10px;'></div>", unsafe_allow_html=True)
     
     # Pre-calcular subpartidas disponibles en el rango
     q_subs_hist = f"SELECT DISTINCT COMMODITY, COM_DESC FROM '{ruta_hist}' WHERE STATE='{selected_state_code}' AND {caps_cond} AND {flow_cond_hist} AND year BETWEEN {anio_ini} AND {anio_fin} ORDER BY COMMODITY"
-    df_subs_hist = duckdb.query(q_subs_hist).to_df()
+    df_subs_hist = conn.query(q_subs_hist).to_df()
     
     dict_subs_hist = {}
     if not df_subs_hist.empty:
@@ -1400,7 +1413,7 @@ else:
     codigos_top_previos = set()
     if n_lim_previo > 0:
         q_top_previo = f"SELECT COMMODITY FROM '{ruta_hist}' WHERE STATE='{selected_state_code}' AND {caps_cond} AND {flow_cond_hist} AND year={anio_fin} AND {meses_cond_hist} GROUP BY COMMODITY ORDER BY SUM(VALOR) DESC LIMIT {n_lim_previo}"
-        df_top_previo = duckdb.query(q_top_previo).to_df()
+        df_top_previo = conn.query(q_top_previo).to_df()
         if not df_top_previo.empty:
             codigos_top_previos.update(df_top_previo['COMMODITY'].tolist())
 
@@ -1494,7 +1507,7 @@ else:
                     { 'AND m.month = mt.month' if 'month' in group_cols else '' }
                 ORDER BY m.{order_cols.replace(', ', ', m.')}
             """
-        return duckdb.query(q).to_df()
+        return conn.query(q).to_df()
 
     is_total = "Total de la Sección" in subp_seleccionadas
     codigos_finales = set(codigos_top_previos)

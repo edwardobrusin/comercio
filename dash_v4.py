@@ -1,4 +1,5 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import pandas as pd
 import numpy as np
 import os
@@ -101,7 +102,7 @@ st.markdown("""
 
 # Respaldo JS: oculta "Select All" y además cierra el hueco que deja la fila
 # reservada por la virtualización del dropdown (cubre ambas gráficas, en un solo lugar).
-st.components.v1.html("""
+components.html("""
 <script>
 (function() {
     function ocultarSelectAll() {
@@ -360,7 +361,8 @@ else:
     caps_cond = f"Chapter IN ({caps_sql})"
 
 # Extraemos la metadata temporal general
-max_year = int(conn.query(f"SELECT MAX(year) FROM '{RUTA_TOT}'").fetchone()[0])
+_row_my = conn.execute(f"SELECT MAX(year) FROM '{RUTA_TOT}'").fetchone()
+max_year = int(_row_my[0]) if _row_my and _row_my[0] is not None else 2026
 todos_los_anios_query = conn.query(f"SELECT DISTINCT year FROM '{RUTA_TOT}' ORDER BY year DESC").fetchall()
 lista_anios = [int(a[0]) for a in todos_los_anios_query]
 meses_max_year_query = conn.query(f"SELECT DISTINCT month FROM '{RUTA_TOT}' WHERE year = {max_year}").fetchall()
@@ -401,7 +403,8 @@ if selected_state_code == 'US':
         # Los selectores dinámicos se anidan aquí para no romper el layout
         if periodo_sel == "YTD":
             if lista_meses_act:
-                mes_max_global = conn.query(f"SELECT MAX(month) FROM '{RUTA_TOT}' WHERE year = {max_year}").fetchone()[0]
+                _row_mg = conn.execute(f"SELECT MAX(month) FROM '{RUTA_TOT}' WHERE year = {max_year}").fetchone()
+                mes_max_global = _row_mg[0] if _row_mg and _row_mg[0] is not None else 12
                 m_sql = ", ".join([str(m) for m in lista_meses_act if m <= mes_max_global])
                 meses_cond = f"month IN ({m_sql})" if m_sql else "1=0"
         elif periodo_sel == "Mensual":
@@ -625,7 +628,7 @@ if selected_state_code == 'US':
         # Estandarizamos el objeto de selección de Streamlit a un diccionario nativo
         raw_selection = {}
         if map_event and hasattr(map_event, "selection"):
-            raw_selection = map_event.selection
+            raw_selection = getattr(map_event, "selection", {})
             if not isinstance(raw_selection, dict) and hasattr(raw_selection, "items"):
                 raw_selection = dict(raw_selection)
         
@@ -1055,8 +1058,10 @@ else:
         query_tot = f"SELECT SUM(CAST(VALOR AS DOUBLE)) FROM '{RUTA_TOT}' WHERE STATE = '{selected_state_code}' AND {caps_cond} AND flow = '{flow_type}' AND year = {max_year - 1}"
         query_mex = f"SELECT SUM(CAST(VALOR AS DOUBLE)) FROM '{RUTA_MEX}' WHERE STATE = '{selected_state_code}' AND {caps_cond} AND flow = '{flow_type}' AND year = {max_year - 1}"
         
-        tot_prev_year = conn.query(query_tot).fetchone()[0] or 0
-        mex_prev_year = conn.query(query_mex).fetchone()[0] or 0
+        _r_tot = conn.execute(query_tot).fetchone()
+        tot_prev_year = (_r_tot[0] if _r_tot and _r_tot[0] is not None else 0) or 0
+        _r_mex = conn.execute(query_mex).fetchone()
+        mex_prev_year = (_r_mex[0] if _r_mex and _r_mex[0] is not None else 0) or 0
     
         pct_mex = (mex_prev_year / tot_prev_year * 100) if tot_prev_year > 0 else 0
     
@@ -1368,6 +1373,7 @@ else:
     todos_los_meses = list(range(1, 13))
     
     # Contenedores para selectores dinámicos de meses
+    col_hm1, col_hm2 = None, None
     if per_hist in ["Mes Específico", "Acumulado"]:
         col_hm1, col_hm2 = st.columns(2)
         
@@ -1376,18 +1382,20 @@ else:
         m_sql = ", ".join([str(m) for m in todos_los_meses if m <= mes_max_global])
         meses_cond_hist = f"month IN ({m_sql})" if m_sql else "1=0"
     elif per_hist == "Mes Específico":
-        with col_hm1:
-            mes_sel_h = st.selectbox("Mes", todos_los_meses, key="est_mes")
-            meses_cond_hist = f"month = {mes_sel_h}"
+        if col_hm1 is not None:
+            with col_hm1:
+                mes_sel_h = st.selectbox("Mes", todos_los_meses, key="est_mes")
+                meses_cond_hist = f"month = {mes_sel_h}"
     elif per_hist == "Mensual":
         meses_cond_hist = "1=1" # Trae todos los meses cronológicamente
     elif per_hist == "Acumulado":
-        with col_hm1:
-            mes_ini_h = st.selectbox("Mes Inicio", todos_los_meses, key="est_mini")
-        with col_hm2:
-            mes_fin_h = st.selectbox("Mes Fin", todos_los_meses, index=11, key="est_mfin")
-        if mes_ini_h and mes_fin_h:
-            meses_cond_hist = f"month BETWEEN {mes_ini_h} AND {mes_fin_h}"
+        if col_hm1 is not None and col_hm2 is not None:
+            with col_hm1:
+                mes_ini_h = st.selectbox("Mes Inicio", todos_los_meses, key="est_mini")
+            with col_hm2:
+                mes_fin_h = st.selectbox("Mes Fin", todos_los_meses, index=11, key="est_mfin")
+            if mes_ini_h and mes_fin_h:
+                meses_cond_hist = f"month BETWEEN {mes_ini_h} AND {mes_fin_h}"
             
     st.markdown("<div style='margin-bottom: 10px;'></div>", unsafe_allow_html=True)
     
