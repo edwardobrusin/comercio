@@ -360,8 +360,8 @@ else:
     caps_cond = f"Chapter IN ({caps_sql})"
 
 # Extraemos la metadata temporal general
-_row_my = conn.execute(f"SELECT MAX(year) FROM '{RUTA_TOT}'").fetchone()
-max_year = int(_row_my[0]) if _row_my and _row_my[0] is not None else 2026
+_rows_my = conn.query(f"SELECT MAX(year) FROM '{RUTA_TOT}'").fetchall()
+max_year = int(_rows_my[0][0]) if _rows_my and _rows_my[0] and _rows_my[0][0] is not None else 2026
 todos_los_anios_query = conn.query(f"SELECT DISTINCT year FROM '{RUTA_TOT}' ORDER BY year DESC").fetchall()
 lista_anios = [int(a[0]) for a in todos_los_anios_query]
 meses_max_year_query = conn.query(f"SELECT DISTINCT month FROM '{RUTA_TOT}' WHERE year = {max_year}").fetchall()
@@ -402,8 +402,8 @@ if selected_state_code == 'US':
         # Los selectores dinámicos se anidan aquí para no romper el layout
         if periodo_sel == "YTD":
             if lista_meses_act:
-                _row_mg = conn.execute(f"SELECT MAX(month) FROM '{RUTA_TOT}' WHERE year = {max_year}").fetchone()
-                mes_max_global = _row_mg[0] if _row_mg and _row_mg[0] is not None else 12
+                _rows_mg = conn.query(f"SELECT MAX(month) FROM '{RUTA_TOT}' WHERE year = {max_year}").fetchall()
+                mes_max_global = _rows_mg[0][0] if _rows_mg and _rows_mg[0] and _rows_mg[0][0] is not None else 12
                 m_sql = ", ".join([str(m) for m in lista_meses_act if m <= mes_max_global])
                 meses_cond = f"month IN ({m_sql})" if m_sql else "1=0"
         elif periodo_sel == "Mensual":
@@ -1066,10 +1066,10 @@ else:
         query_tot = f"SELECT SUM(CAST(VALOR AS DOUBLE)) FROM '{RUTA_TOT}' WHERE STATE = '{selected_state_code}' AND {caps_cond} AND flow = '{flow_type}' AND year = {max_year - 1}"
         query_mex = f"SELECT SUM(CAST(VALOR AS DOUBLE)) FROM '{RUTA_MEX}' WHERE STATE = '{selected_state_code}' AND {caps_cond} AND flow = '{flow_type}' AND year = {max_year - 1}"
         
-        _r_tot = conn.execute(query_tot).fetchone()
-        tot_prev_year = (_r_tot[0] if _r_tot and _r_tot[0] is not None else 0) or 0
-        _r_mex = conn.execute(query_mex).fetchone()
-        mex_prev_year = (_r_mex[0] if _r_mex and _r_mex[0] is not None else 0) or 0
+        _r_tot = conn.query(query_tot).fetchall()
+        tot_prev_year = (_r_tot[0][0] if _r_tot and _r_tot[0] and _r_tot[0][0] is not None else 0) or 0
+        _r_mex = conn.query(query_mex).fetchall()
+        mex_prev_year = (_r_mex[0][0] if _r_mex and _r_mex[0] and _r_mex[0][0] is not None else 0) or 0
     
         pct_mex = (mex_prev_year / tot_prev_year * 100) if tot_prev_year > 0 else 0
     
